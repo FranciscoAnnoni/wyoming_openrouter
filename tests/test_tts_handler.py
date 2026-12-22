@@ -45,6 +45,7 @@ class _RecordingHandler(OpenRouterTtsEventHandler):
         self.tts_pricing = tts_pricing or {}
         self._logger = logging.getLogger(f"wyoming_openrouter.task.{self.task.slug}")
         self._background_tasks: set = set()
+        self._reset_stream()
         self.written: list = []
 
     async def write_event(self, event):

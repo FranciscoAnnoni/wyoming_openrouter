@@ -2,15 +2,24 @@
 
 import asyncio
 import logging
+import re
 import threading
 import time
+from dataclasses import dataclass
 from typing import AsyncIterator, Iterator, Optional
 
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.event import Event
 from wyoming.info import Attribution, Describe, Info, TtsProgram, TtsVoice
 from wyoming.server import AsyncEventHandler
-from wyoming.tts import Synthesize, SynthesizeStopped
+from wyoming.tts import (
+    Synthesize,
+    SynthesizeChunk,
+    SynthesizeStart,
+    SynthesizeStop,
+    SynthesizeStopped,
+    SynthesizeVoice,
+)
 
 from . import __version__, mp3_decode, openrouter
 from .config import TaskConfig
@@ -30,6 +39,69 @@ _COST_LOOKUP_DELAYS = (1.0, 2.0, 4.0, 8.0)
 _FALLBACK_RATE = 24000
 _FALLBACK_WIDTH = 2
 _FALLBACK_CHANNELS = 1
+
+# Sentence splitting for spoken output. A sentence ends at . ! ? or an
+# ellipsis followed by whitespace (so 3.5 is not split), or at a line break.
+# Pieces shorter than _MIN_SENTENCE_CHARS are joined to the next one: every
+# piece is one OpenRouter request, and "Sí." alone would cost a round trip.
+# Text with no boundary is cut at a comma or space past _MAX_SENTENCE_CHARS.
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?\u2026])[\"'\u201d\u00bb)\]]*\s+|\n+")
+_MIN_SENTENCE_CHARS = 30
+_MAX_SENTENCE_CHARS = 250
+# Sentences requested ahead: the one playing plus the next one.
+_PREFETCH_SENTENCES = 2
+
+_DONE = object()
+
+
+@dataclass
+class _Fetched:
+    text: str
+    fmt: tuple[int, int, int]
+    generation_id: Optional[str]
+    chunks: asyncio.Queue
+    t_start: float
+
+
+def _cut_long(text: str) -> tuple[list[str], str]:
+    """Cut text without a sentence boundary at a comma or a space."""
+    pieces: list[str] = []
+    while len(text) > _MAX_SENTENCE_CHARS:
+        window = text[:_MAX_SENTENCE_CHARS]
+        cut = max(window.rfind(", "), window.rfind("; "), window.rfind(": "))
+        if cut <= 0:
+            cut = window.rfind(" ")
+        if cut <= 0:
+            cut = _MAX_SENTENCE_CHARS - 1
+        pieces.append(text[: cut + 1].strip())
+        text = text[cut + 1 :].lstrip()
+    return pieces, text
+
+
+def split_sentences(buffer: str, final: bool = False) -> tuple[list[str], str]:
+    """Take the complete sentences out of buffer.
+
+    Returns the sentences ready to speak and the text still waiting for its
+    end. With final=True everything left is returned as sentences.
+    """
+    ready: list[str] = []
+    pending = ""
+    pos = 0
+    for match in _SENTENCE_END_RE.finditer(buffer):
+        pending += buffer[pos : match.start()] + " "
+        pos = match.end()
+        if len(pending.strip()) >= _MIN_SENTENCE_CHARS:
+            ready.append(" ".join(pending.split()))
+            pending = ""
+    rest = pending + buffer[pos:]
+    long_pieces, rest = _cut_long(rest)
+    ready.extend(p for p in long_pieces if p)
+    if final:
+        rest = " ".join(rest.split())
+        if rest:
+            ready.append(rest)
+        rest = ""
+    return ready, rest
 
 
 def get_tts_wyoming_info(task: TaskConfig) -> Info:
@@ -101,7 +173,15 @@ async def _bridge_to_async(sync_iter: Iterator[bytes]) -> AsyncIterator[bytes]:
 
 
 class OpenRouterTtsEventHandler(AsyncEventHandler):
-    """Handle Wyoming TTS events for one task by proxying text to OpenRouter."""
+    """Handle Wyoming TTS events for one task by proxying text to OpenRouter.
+
+    Text is spoken sentence by sentence: with Home Assistant's streaming
+    events (SynthesizeStart/Chunk/Stop) each sentence is sent to OpenRouter as
+    soon as the conversation agent has finished writing it, so the first words
+    play while the rest of the answer is still being generated. A plain
+    Synthesize is split the same way, so its first sentence plays sooner too.
+    The next sentence's request starts while the current one plays.
+    """
 
     def __init__(
         self,
@@ -122,6 +202,20 @@ class OpenRouterTtsEventHandler(AsyncEventHandler):
         # Fire-and-forget cost-resolution tasks must be kept referenced
         # somewhere, or asyncio may garbage-collect them mid-flight.
         self._background_tasks: set[asyncio.Task] = set()
+        self._reset_stream()
+
+    def _reset_stream(self) -> None:
+        self._stream_buffer = ""
+        self._stream_sentences: Optional[asyncio.Queue] = None
+        self._stream_pipeline: Optional[asyncio.Task] = None
+
+    def _resolve_voice(self, voice: Optional[SynthesizeVoice]) -> str:
+        resolved = self.task.voice
+        if voice and voice.name:
+            resolved = voice.name
+        # config.py requires a non-empty voice for every tts-type task.
+        assert resolved is not None, "tts task must have a configured voice"
+        return resolved
 
     async def handle_event(self, event: Event) -> bool:
         """Handle Wyoming events."""
@@ -130,88 +224,185 @@ class OpenRouterTtsEventHandler(AsyncEventHandler):
             self._logger.debug("Sent info in response to describe")
             return True
 
-        if Synthesize.is_type(event.type):
-            await self._handle_synthesize(Synthesize.from_event(event))
+        if SynthesizeStart.is_type(event.type):
+            start = SynthesizeStart.from_event(event)
+            voice = self._resolve_voice(start.voice)
+            self._reset_stream()
+            self._stream_sentences = asyncio.Queue()
+            self._stream_pipeline = asyncio.create_task(
+                self._run_pipeline(voice, self._stream_sentences)
+            )
+            self._logger.info(
+                "Streaming synthesis started: model=%s voice=%s",
+                self.task.model,
+                voice,
+            )
             return True
 
-        # SynthesizeStart/Chunk/Stop (streaming TEXT input) are safely
-        # ignored: Home Assistant's own client always also sends one full
-        # classic Synthesize event with the complete accumulated text "for
-        # backwards compatibility" alongside these, so acting only on that
-        # event is sufficient (same reasoning as wyoming_bluetts).
+        if SynthesizeChunk.is_type(event.type):
+            if self._stream_sentences is not None:
+                chunk = SynthesizeChunk.from_event(event)
+                self._stream_buffer += chunk.text
+                sentences, self._stream_buffer = split_sentences(self._stream_buffer)
+                for sentence in sentences:
+                    self._stream_sentences.put_nowait(sentence)
+            return True
+
+        if Synthesize.is_type(event.type):
+            if self._stream_sentences is not None:
+                # Home Assistant also sends the whole text as a classic
+                # Synthesize during a streaming synthesis, for older servers:
+                # it is already being spoken.
+                self._logger.debug("Ignoring Synthesize during streaming synthesis")
+                return True
+            synthesize = Synthesize.from_event(event)
+            voice = self._resolve_voice(synthesize.voice)
+            text = (synthesize.text or "").strip()
+            self._logger.info(
+                "Synthesize request: model=%s voice=%s chars=%d",
+                self.task.model,
+                voice,
+                len(text),
+            )
+            sentences: asyncio.Queue = asyncio.Queue()
+            parts, rest = split_sentences(text, final=True)
+            for part in parts:
+                sentences.put_nowait(part)
+            sentences.put_nowait(None)
+            await self._run_pipeline(voice, sentences)
+            return True
+
+        if SynthesizeStop.is_type(event.type):
+            if self._stream_sentences is not None and self._stream_pipeline:
+                parts, _ = split_sentences(self._stream_buffer, final=True)
+                for part in parts:
+                    self._stream_sentences.put_nowait(part)
+                self._stream_sentences.put_nowait(None)
+                pipeline = self._stream_pipeline
+                self._reset_stream()
+                await pipeline
+            return True
+
         return True
 
-    async def _handle_synthesize(self, synthesize: Synthesize) -> None:
-        text = (synthesize.text or "").strip()
-        voice = self.task.voice
-        if synthesize.voice and synthesize.voice.name:
-            voice = synthesize.voice.name
-        # config.py requires a non-empty voice for every tts-type task, so
-        # this handler is never constructed for a task where this could
-        # actually be None -- asserted (rather than silently trusted) so a
-        # future config-validation gap would fail loudly here instead of
-        # sending a confusing voice=None request to OpenRouter.
-        assert voice is not None, "tts task must have a configured voice"
-
-        self._logger.info(
-            "Synthesize request: model=%s voice=%s chars=%d",
-            self.task.model,
-            voice,
-            len(text),
-        )
-
-        chunk_count = 0
-        audio_bytes = 0
-        generation_id: Optional[str] = None
-        speech_response_received = False
-        audio_start_sent = False
+    async def _fetch_sentence(self, text: str, voice: str) -> "_Fetched":
+        """Start one sentence's OpenRouter request and buffer its audio as it
+        arrives, so it is ready by the time the previous sentence ends."""
         t_start = time.monotonic()
+        meta, sync_iter = await asyncio.to_thread(
+            openrouter.synthesize_stream,
+            self.task.api_key,
+            self.task.model,
+            text,
+            voice,
+            self.task.speed,
+            self.task.provider,
+            self.task.timeout,
+            self.task.audio_format,
+        )
+        if self.task.audio_format == "mp3":
+            # meta.rate/width/channels describe OpenRouter's pcm Content-Type
+            # header and are meaningless for mp3: mpg123 is forced to a fixed
+            # output format instead.
+            fmt = (
+                mp3_decode.DECODED_RATE,
+                mp3_decode.DECODED_WIDTH,
+                mp3_decode.DECODED_CHANNELS,
+            )
+            sync_iter = mp3_decode.decode_mp3_stream(sync_iter)
+        else:
+            fmt = (meta.rate, meta.width, meta.channels)
+
+        chunks: asyncio.Queue = asyncio.Queue()
+
+        async def _pump() -> None:
+            try:
+                async for chunk in _bridge_to_async(sync_iter):
+                    chunks.put_nowait(chunk)
+            except Exception as exc:
+                chunks.put_nowait(exc)
+            finally:
+                chunks.put_nowait(_DONE)
+
+        pump = asyncio.create_task(_pump())
+        self._background_tasks.add(pump)
+        pump.add_done_callback(self._background_tasks.discard)
+        return _Fetched(text, fmt, meta.generation_id, chunks, t_start)
+
+    async def _run_pipeline(self, voice: str, sentences: asyncio.Queue) -> None:
+        """Speak sentences from the queue (None ends it) as one audio stream."""
+        fetches: asyncio.Queue = asyncio.Queue()
+        slots = asyncio.Semaphore(_PREFETCH_SENTENCES)
+
+        async def _schedule() -> None:
+            while True:
+                sentence = await sentences.get()
+                if sentence is None:
+                    await fetches.put(None)
+                    return
+                await slots.acquire()
+                await fetches.put(
+                    asyncio.create_task(self._fetch_sentence(sentence, voice))
+                )
+
+        scheduler = asyncio.create_task(_schedule())
+        audio_format: Optional[tuple[int, int, int]] = None
+        sentence_count = 0
+        audio_bytes = 0
+        t_start = time.monotonic()
+        first_audio_ms: Optional[int] = None
 
         try:
-            if text:
-                meta, sync_iter = await asyncio.to_thread(
-                    openrouter.synthesize_stream,
-                    self.task.api_key,
-                    self.task.model,
-                    text,
-                    voice,
-                    self.task.speed,
-                    self.task.provider,
-                    self.task.timeout,
-                    self.task.audio_format,
-                )
-                speech_response_received = True
-                generation_id = meta.generation_id
-                if self.task.audio_format == "mp3":
-                    # meta.rate/width/channels describe OpenRouter's own pcm
-                    # Content-Type header and are meaningless for an mp3
-                    # response -- mpg123 is forced to a fixed known output
-                    # format instead, decoded before Wyoming ever sees it.
-                    rate = mp3_decode.DECODED_RATE
-                    width = mp3_decode.DECODED_WIDTH
-                    channels = mp3_decode.DECODED_CHANNELS
-                    sync_iter = mp3_decode.decode_mp3_stream(sync_iter)
-                else:
-                    rate, width, channels = meta.rate, meta.width, meta.channels
-                await self.write_event(
-                    AudioStart(rate=rate, width=width, channels=channels).event()
-                )
-                audio_start_sent = True
-                async for chunk in _bridge_to_async(sync_iter):
-                    await self.write_event(
-                        AudioChunk(
-                            audio=chunk,
-                            rate=rate,
-                            width=width,
-                            channels=channels,
-                        ).event()
+            while True:
+                fetch = await fetches.get()
+                if fetch is None:
+                    break
+                try:
+                    fetched = await fetch
+                    if audio_format is None:
+                        audio_format = fetched.fmt
+                        rate, width, channels = audio_format
+                        await self.write_event(
+                            AudioStart(rate=rate, width=width, channels=channels).event()
+                        )
+                    elif fetched.fmt != audio_format:
+                        self._logger.warning(
+                            "Sentence audio format %s differs from %s; skipped",
+                            fetched.fmt,
+                            audio_format,
+                        )
+                        continue
+                    rate, width, channels = audio_format
+                    sentence_bytes = 0
+                    while True:
+                        chunk = await fetched.chunks.get()
+                        if chunk is _DONE:
+                            break
+                        if isinstance(chunk, Exception):
+                            raise chunk
+                        if first_audio_ms is None:
+                            first_audio_ms = int((time.monotonic() - t_start) * 1000)
+                        await self.write_event(
+                            AudioChunk(
+                                audio=chunk, rate=rate, width=width, channels=channels
+                            ).event()
+                        )
+                        sentence_bytes += len(chunk)
+                    sentence_count += 1
+                    audio_bytes += sentence_bytes
+                    elapsed_ms = int((time.monotonic() - fetched.t_start) * 1000)
+                    cost_task = asyncio.create_task(
+                        self._resolve_cost(fetched.generation_id, fetched.text, elapsed_ms)
                     )
-                    chunk_count += 1
-                    audio_bytes += len(chunk)
-        except Exception:
-            self._logger.exception("OpenRouter speech request failed")
+                    self._background_tasks.add(cost_task)
+                    cost_task.add_done_callback(self._background_tasks.discard)
+                except Exception:
+                    self._logger.exception("OpenRouter speech request failed")
+                finally:
+                    slots.release()
         finally:
-            if not audio_start_sent:
+            scheduler.cancel()
+            if audio_format is None:
                 await self.write_event(
                     AudioStart(
                         rate=_FALLBACK_RATE,
@@ -220,27 +411,17 @@ class OpenRouterTtsEventHandler(AsyncEventHandler):
                     ).event()
                 )
             await self.write_event(AudioStop().event())
-            # Required whenever we advertise supports_synthesize_streaming:
-            # Home Assistant's incremental streaming client reads events
-            # until SynthesizeStopped specifically (it never checks for
-            # AudioStop), so omitting this would hang it forever -- even on
-            # the exception path above.
+            # Home Assistant's streaming client reads until SynthesizeStopped
+            # (it never checks for AudioStop), so this is always sent.
             await self.write_event(SynthesizeStopped().event())
 
-        elapsed_ms = int((time.monotonic() - t_start) * 1000)
         self._logger.info(
-            "Synthesized %d byte(s) of audio in %d chunk(s), %d ms",
+            "Synthesized %d byte(s) of audio from %d sentence(s), first audio %s ms, %d ms total",
             audio_bytes,
-            chunk_count,
-            elapsed_ms,
+            sentence_count,
+            first_audio_ms if first_audio_ms is not None else "-",
+            int((time.monotonic() - t_start) * 1000),
         )
-
-        if speech_response_received:
-            task = asyncio.create_task(
-                self._resolve_cost(generation_id, text, elapsed_ms)
-            )
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
 
     async def _resolve_cost(
         self, generation_id: Optional[str], text: str, elapsed_ms: int
