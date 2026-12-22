@@ -161,3 +161,11 @@ def test_failed_sentence_is_skipped_and_the_rest_still_plays():
         asyncio.run(handler.handle_event(Synthesize(text=text).event()))
     assert _audio(handler) == [b"Esta segunda frase s\xc3\xad tiene que sonar."]
     assert [e.type for e in handler.written][-2:] == ["audio-stop", "synthesize-stopped"]
+
+
+def test_is_speakable():
+    from wyoming_openrouter.tts_handler import is_speakable
+    assert not is_speakable("✓")
+    assert not is_speakable(" . ")
+    assert is_speakable("Son las cinco.")
+    assert is_speakable("20")

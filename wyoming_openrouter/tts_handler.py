@@ -78,6 +78,11 @@ def _cut_long(text: str) -> tuple[list[str], str]:
     return pieces, text
 
 
+def is_speakable(text: str) -> bool:
+    """Whether text has anything to say: a letter or a digit."""
+    return any(c.isalnum() for c in text)
+
+
 def split_sentences(buffer: str, final: bool = False) -> tuple[list[str], str]:
     """Take the complete sentences out of buffer.
 
@@ -340,6 +345,9 @@ class OpenRouterTtsEventHandler(AsyncEventHandler):
                 if sentence is None:
                     await fetches.put(None)
                     return
+                if not is_speakable(sentence):
+                    # A reply such as "✓" or "." means "done, stay quiet".
+                    continue
                 await slots.acquire()
                 await fetches.put(
                     asyncio.create_task(self._fetch_sentence(sentence, voice))

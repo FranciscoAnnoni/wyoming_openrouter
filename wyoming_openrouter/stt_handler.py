@@ -20,6 +20,18 @@ from .ha_metrics import Metrics, push_to_supervisor
 _ATTRIBUTION = Attribution(name="OpenRouter", url="https://openrouter.ai")
 
 _WORD = re.compile(r"\w+")
+_WAKE_PREFIX = re.compile(r"^\s*(?:echo|eco|ecco|eko)\b[\s,.:;!?\u00a1\u00bf-]*", re.IGNORECASE)
+
+
+def strip_wake_word(text: str) -> str:
+    """Drop a leading "Echo," the transcription kept from the wake word."""
+    rest = _WAKE_PREFIX.sub("", text, count=1)
+    return rest if rest.strip() else text
+
+
+def clean_transcript(text: str) -> str:
+    """Transcript as a command: without the wake word and without repeats."""
+    return collapse_repeats(strip_wake_word(text))
 
 
 def collapse_repeats(text: str) -> str:
@@ -184,7 +196,7 @@ class OpenRouterSttEventHandler(AsyncEventHandler):
 
         await self.write_event(
             Transcript(
-                text=collapse_repeats(result.text), language=self._requested_language
+                text=clean_transcript(result.text), language=self._requested_language
             ).event()
         )
 

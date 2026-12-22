@@ -12,6 +12,7 @@ from wyoming_openrouter.ha_metrics import Metrics
 from wyoming_openrouter.openrouter import TranscriptionResult
 from wyoming_openrouter.stt_handler import (
     OpenRouterSttEventHandler,
+    clean_transcript,
     collapse_repeats,
     get_stt_wyoming_info,
 )
@@ -236,3 +237,10 @@ def test_collapse_repeats_leaves_other_text():
     assert collapse_repeats("Poné música de Soda Stereo") == "Poné música de Soda Stereo"
     assert collapse_repeats("no no quiero eso") == "no no quiero eso"
     assert collapse_repeats("") == ""
+
+
+def test_clean_transcript_drops_wake_word():
+    assert clean_transcript("Echo, subí el volumen.") == "subí el volumen."
+    assert clean_transcript("Eco volver. Volver.") == "volver."
+    assert clean_transcript("Echo.") == "Echo."
+    assert clean_transcript("Ecológico es mejor") == "Ecológico es mejor"
