@@ -3,6 +3,7 @@
 import asyncio
 import io
 import logging
+import re
 import wave
 from typing import Optional
 
@@ -17,6 +18,31 @@ from .config import TaskConfig
 from .ha_metrics import Metrics, push_to_supervisor
 
 _ATTRIBUTION = Attribution(name="OpenRouter", url="https://openrouter.ai")
+
+_WORD = re.compile(r"\w+")
+
+
+def collapse_repeats(text: str) -> str:
+    """Return one copy of a transcript that is the same phrase said 2 to 4 times.
+
+    Transcription models sometimes echo a short command ("blanco Blanco",
+    "Volver. Volver."), which then no longer matches a fixed command. Words are
+    compared without case or punctuation; anything else is returned unchanged.
+    """
+    matches = list(_WORD.finditer(text))
+    words = [m.group().lower() for m in matches]
+    for copies in (2, 3, 4):
+        if not words or len(words) % copies:
+            continue
+        size = len(words) // copies
+        unit = words[:size]
+        if all(words[i * size:(i + 1) * size] == unit for i in range(copies)):
+            end = matches[size - 1].end()
+            # Keep the punctuation that closes the first copy ("Volver." not "Volver").
+            while end < len(text) and not text[end].isspace() and not text[end].isalnum():
+                end += 1
+            return text[:end].strip()
+    return text
 
 
 def get_stt_wyoming_info(task: TaskConfig) -> Info:
@@ -157,7 +183,9 @@ class OpenRouterSttEventHandler(AsyncEventHandler):
             return
 
         await self.write_event(
-            Transcript(text=result.text, language=self._requested_language).event()
+            Transcript(
+                text=collapse_repeats(result.text), language=self._requested_language
+            ).event()
         )
 
         self._logger.info(

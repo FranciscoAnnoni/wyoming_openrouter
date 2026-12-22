@@ -12,6 +12,7 @@ from wyoming_openrouter.ha_metrics import Metrics
 from wyoming_openrouter.openrouter import TranscriptionResult
 from wyoming_openrouter.stt_handler import (
     OpenRouterSttEventHandler,
+    collapse_repeats,
     get_stt_wyoming_info,
 )
 
@@ -222,3 +223,16 @@ def test_logger_name_includes_task_slug():
     task = _task(name="Living Room STT")
     handler = _RecordingHandler(task=task)
     assert handler._logger.name == "wyoming_openrouter.task.living_room_stt"
+
+
+def test_collapse_repeats_keeps_one_copy():
+    assert collapse_repeats("blanco Blanco") == "blanco"
+    assert collapse_repeats("Volver. Volver.") == "Volver."
+    assert collapse_repeats("Voy a jugar. Voy a jugar.") == "Voy a jugar."
+    assert collapse_repeats("stop stop stop") == "stop"
+
+
+def test_collapse_repeats_leaves_other_text():
+    assert collapse_repeats("Poné música de Soda Stereo") == "Poné música de Soda Stereo"
+    assert collapse_repeats("no no quiero eso") == "no no quiero eso"
+    assert collapse_repeats("") == ""
