@@ -182,8 +182,9 @@ def test_reply_with_check_mark_is_not_spoken():
             )
         )
     assert requests == []
-    assert _audio(handler) == []
-    # Home Assistant still gets a complete (empty) answer.
+    # Only a short silence, so Home Assistant gets a valid audio file.
+    assert all(not any(a) for a in _audio(handler))
+    assert len(_audio(handler)) == 1
     assert [e.type for e in handler.written][-1] == "synthesize-stopped"
 
 
@@ -207,4 +208,5 @@ def test_streamed_reply_with_check_mark_is_not_spoken():
 
     with p1, p2, p3:
         asyncio.run(run())
-    assert _audio(handler) == []
+    assert requests == []
+    assert all(not any(a) for a in _audio(handler))

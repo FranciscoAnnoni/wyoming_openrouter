@@ -150,7 +150,9 @@ def test_empty_text_sends_clean_empty_response():
 
     mock_synth.assert_not_called()
     types = [e.type for e in handler.written]
-    assert types == ["audio-start", "audio-stop", "synthesize-stopped"]
+    # A short silence: Home Assistant cannot convert an answer with no audio.
+    assert types == ["audio-start", "audio-chunk", "audio-stop", "synthesize-stopped"]
+    assert not any(AudioChunk.from_event(handler.written[1]).audio)
     assert handler.metrics.request_count == 0
 
 

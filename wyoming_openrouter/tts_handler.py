@@ -445,6 +445,20 @@ class OpenRouterTtsEventHandler(AsyncEventHandler):
                         channels=_FALLBACK_CHANNELS,
                     ).event()
                 )
+                # Nothing to say ("✓"): a tenth of a second of silence, because
+                # Home Assistant cannot convert an answer with no audio at all
+                # (ffmpeg: "invalid start code in RIFF header") and the speaker
+                # then fails to play it.
+                await self.write_event(
+                    AudioChunk(
+                        audio=bytes(
+                            _FALLBACK_RATE // 10 * _FALLBACK_WIDTH * _FALLBACK_CHANNELS
+                        ),
+                        rate=_FALLBACK_RATE,
+                        width=_FALLBACK_WIDTH,
+                        channels=_FALLBACK_CHANNELS,
+                    ).event()
+                )
             await self.write_event(AudioStop().event())
             # Home Assistant's streaming client reads until SynthesizeStopped
             # (it never checks for AudioStop), so this is always sent.
