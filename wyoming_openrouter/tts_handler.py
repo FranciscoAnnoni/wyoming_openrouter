@@ -86,13 +86,22 @@ def is_speakable(text: str) -> bool:
 SILENT_MARK = "\u2713"  # ✓
 
 
-def is_silenced(text: str) -> bool:
-    """Whether a reply is marked as "done, stay quiet".
+_SILENT_RE = re.compile(SILENT_MARK + r"[^.!?\n]*[.!?]*")
 
-    Any reply that carries the check mark is not spoken at all: the agent and
-    the fixed voice commands answer "✓ <what was done>" so the conversation
-    history says what happened while the speaker stays silent.
+
+def strip_silenced(text: str) -> str:
+    """Drop the parts of a reply marked as "done, stay quiet".
+
+    The agent and the fixed voice commands answer "✓ <what was done>": that
+    sentence stays in the conversation history but is not spoken. Each mark
+    silences up to the end of its sentence or line, so "✓ Activé el modo
+    blanco. Hace veinte grados." still says the temperature.
     """
+    return " ".join(_SILENT_RE.sub(" ", text).split())
+
+
+def is_silenced(text: str) -> bool:
+    """Whether text carries the "stay quiet" mark."""
     return SILENT_MARK in text
 
 
@@ -267,7 +276,7 @@ class OpenRouterTtsEventHandler(AsyncEventHandler):
                 chunk = SynthesizeChunk.from_event(event)
                 self._stream_buffer += chunk.text
                 if is_silenced(self._stream_buffer):
-                    # Kept whole until SynthesizeStop, which drops it.
+                    # Kept whole until SynthesizeStop, which drops the marked part.
                     return True
                 sentences, self._stream_buffer = split_sentences(self._stream_buffer)
                 for sentence in sentences:
@@ -292,10 +301,11 @@ class OpenRouterTtsEventHandler(AsyncEventHandler):
             )
             sentences: asyncio.Queue = asyncio.Queue()
             if is_silenced(text):
-                self._logger.info("Silenced reply (marked with %s)", SILENT_MARK)
-                parts = []
-            else:
-                parts, rest = split_sentences(text, final=True)
+                text = strip_silenced(text)
+                self._logger.info(
+                    "Dropped the part marked with %s; %d char(s) left", SILENT_MARK, len(text)
+                )
+            parts, rest = split_sentences(text, final=True)
             for part in parts:
                 sentences.put_nowait(part)
             sentences.put_nowait(None)
@@ -304,9 +314,9 @@ class OpenRouterTtsEventHandler(AsyncEventHandler):
 
         if SynthesizeStop.is_type(event.type):
             if self._stream_sentences is not None and self._stream_pipeline:
-                parts, _ = split_sentences(self._stream_buffer, final=True)
-                if is_silenced(self._stream_buffer):
-                    parts = []
+                parts, _ = split_sentences(
+                    strip_silenced(self._stream_buffer), final=True
+                )
                 for part in parts:
                     self._stream_sentences.put_nowait(part)
                 self._stream_sentences.put_nowait(None)

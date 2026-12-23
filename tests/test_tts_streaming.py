@@ -188,14 +188,35 @@ def test_reply_with_check_mark_is_not_spoken():
     assert [e.type for e in handler.written][-1] == "synthesize-stopped"
 
 
-def test_check_mark_anywhere_silences_the_whole_reply():
-    from wyoming_openrouter.tts_handler import is_silenced
-    assert is_silenced("✓")
-    assert is_silenced("Fran dice blanco, lo activo. ✓")
-    assert not is_silenced("No pude prender la luz de la sala.")
+def test_check_mark_silences_only_its_sentence():
+    from wyoming_openrouter.tts_handler import strip_silenced
+    assert strip_silenced("✓") == ""
+    assert strip_silenced("✓ Puse Freddie Mercury de Spotify en el Echo.") == ""
+    assert (
+        strip_silenced("✓ Activé el modo blanco.\n\nHace veintiséis grados.")
+        == "Hace veintiséis grados."
+    )
+    assert (
+        strip_silenced("✓ Activé el modo blanco. Hace veintiséis grados.")
+        == "Hace veintiséis grados."
+    )
+    assert strip_silenced("No pude prender la luz.") == "No pude prender la luz."
 
 
-def test_streamed_reply_with_check_mark_is_not_spoken():
+def test_reply_with_action_and_answer_speaks_only_the_answer():
+    requests: list = []
+    handler = _RecordingHandler()
+    p1, p2, p3 = _patches(requests)
+    with p1, p2, p3:
+        asyncio.run(
+            handler.handle_event(
+                Synthesize(text="✓ Activé el modo blanco. Hace veintiséis grados.").event()
+            )
+        )
+    assert requests == ["Hace veintiséis grados."]
+
+
+def test_streamed_reply_drops_only_the_check_marked_sentence():
     requests: list = []
     handler = _RecordingHandler()
     p1, p2, p3 = _patches(requests)
@@ -208,5 +229,4 @@ def test_streamed_reply_with_check_mark_is_not_spoken():
 
     with p1, p2, p3:
         asyncio.run(run())
-    assert requests == []
-    assert all(not any(a) for a in _audio(handler))
+    assert requests == ["Y otra frase larga para cerrar."]
