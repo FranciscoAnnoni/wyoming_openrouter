@@ -83,6 +83,19 @@ def is_speakable(text: str) -> bool:
     return any(c.isalnum() for c in text)
 
 
+SILENT_MARK = "\u2713"  # ✓
+
+
+def is_silenced(text: str) -> bool:
+    """Whether a reply is marked as "done, stay quiet".
+
+    Any reply that carries the check mark is not spoken at all: the agent and
+    the fixed voice commands answer "✓ <what was done>" so the conversation
+    history says what happened while the speaker stays silent.
+    """
+    return SILENT_MARK in text
+
+
 def split_sentences(buffer: str, final: bool = False) -> tuple[list[str], str]:
     """Take the complete sentences out of buffer.
 
@@ -143,7 +156,12 @@ def get_tts_wyoming_info(task: TaskConfig) -> Info:
                         languages=task.languages,
                     )
                 ],
-                supports_synthesize_streaming=True,
+                # Off on purpose: with streaming input Home Assistant speaks
+                # the text the agent writes before a tool call ("I'll turn on
+                # the light...") as it arrives. Without it, only the agent's
+                # final reply is sent. Long replies are still split into
+                # sentences, so the first one plays early.
+                supports_synthesize_streaming=False,
             )
         ]
     )
@@ -248,6 +266,9 @@ class OpenRouterTtsEventHandler(AsyncEventHandler):
             if self._stream_sentences is not None:
                 chunk = SynthesizeChunk.from_event(event)
                 self._stream_buffer += chunk.text
+                if is_silenced(self._stream_buffer):
+                    # Kept whole until SynthesizeStop, which drops it.
+                    return True
                 sentences, self._stream_buffer = split_sentences(self._stream_buffer)
                 for sentence in sentences:
                     self._stream_sentences.put_nowait(sentence)
@@ -270,7 +291,11 @@ class OpenRouterTtsEventHandler(AsyncEventHandler):
                 len(text),
             )
             sentences: asyncio.Queue = asyncio.Queue()
-            parts, rest = split_sentences(text, final=True)
+            if is_silenced(text):
+                self._logger.info("Silenced reply (marked with %s)", SILENT_MARK)
+                parts = []
+            else:
+                parts, rest = split_sentences(text, final=True)
             for part in parts:
                 sentences.put_nowait(part)
             sentences.put_nowait(None)
@@ -280,6 +305,8 @@ class OpenRouterTtsEventHandler(AsyncEventHandler):
         if SynthesizeStop.is_type(event.type):
             if self._stream_sentences is not None and self._stream_pipeline:
                 parts, _ = split_sentences(self._stream_buffer, final=True)
+                if is_silenced(self._stream_buffer):
+                    parts = []
                 for part in parts:
                     self._stream_sentences.put_nowait(part)
                 self._stream_sentences.put_nowait(None)

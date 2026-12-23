@@ -86,7 +86,8 @@ def test_get_tts_wyoming_info_single_voice():
     info = get_tts_wyoming_info(task)
     assert len(info.tts) == 1
     assert info.tts[0].voices[0].name == "af_nova"
-    assert info.tts[0].supports_synthesize_streaming is True
+    # Off: only the final reply is spoken, not text written before a tool call.
+    assert info.tts[0].supports_synthesize_streaming is False
 
 
 def test_get_tts_wyoming_info_defaults_to_english_when_no_language_set():
