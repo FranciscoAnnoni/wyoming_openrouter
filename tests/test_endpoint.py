@@ -28,7 +28,7 @@ def test_ends_when_the_voice_stops_over_background():
     result = _run(_noise(0.5, 200) + _noise(2, 2000) + _noise(8, 200))
     assert result is not None
     ended, kept = result
-    assert 3.8 < ended < 4.2
+    assert 3.7 < ended < 4.1
     assert 2.9 < kept < 3.3
 
 

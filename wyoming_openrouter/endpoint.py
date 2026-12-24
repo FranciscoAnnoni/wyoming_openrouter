@@ -16,9 +16,10 @@ import sys
 
 FRAME_SECONDS = 0.02
 # How far below the voice the rest has to be, and for how long.
-# (1.4 s / 8 dB: no command cut in simulation, even with a 1 s pause inside it.)
+# (1.4 s / 8 dB: no command cut in simulation, even with a 1 s pause inside it;
+# 1.3 s answers a little sooner.)
 DROP_DB = 8.0
-SILENCE_SECONDS = 1.4
+SILENCE_SECONDS = 1.3
 # Enough loud audio to be a command and not the wake sound or a cough.
 MIN_VOICE_SECONDS = 0.5
 MIN_TOTAL_SECONDS = 1.5
