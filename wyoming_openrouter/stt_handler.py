@@ -15,6 +15,7 @@ from wyoming.server import AsyncEventHandler
 
 from . import __version__, openrouter
 from .config import TaskConfig
+from .endpoint import SpeechEndDetector
 from .ha_metrics import Metrics, push_to_supervisor
 
 _ATTRIBUTION = Attribution(name="OpenRouter", url="https://openrouter.ai")
@@ -124,6 +125,9 @@ class OpenRouterSttEventHandler(AsyncEventHandler):
         self._audio_width = 2
         self._audio_channels = 1
         self._requested_language: Optional[str] = None
+        self._detector: Optional[SpeechEndDetector] = None
+        # The command already ended and was answered; the rest is ignored.
+        self._answered = False
 
     async def handle_event(self, event: Event) -> bool:
         """Handle Wyoming events."""
@@ -149,14 +153,37 @@ class OpenRouterSttEventHandler(AsyncEventHandler):
             self._audio_width = audio_start.width
             self._audio_channels = audio_start.channels
             self._audio_chunks = []
+            self._answered = False
+            self._detector = (
+                SpeechEndDetector(audio_start.rate)
+                if audio_start.width == 2 and audio_start.channels == 1
+                else None
+            )
             return True
 
         if AudioChunk.is_type(event.type):
+            if self._answered:
+                return True
             chunk = AudioChunk.from_event(event)
             self._audio_chunks.append(chunk.audio)
+            if self._detector is not None:
+                keep = self._detector.process(chunk.audio)
+                if keep is not None:
+                    # Home Assistant takes a transcript that arrives before it
+                    # stopped sending audio as the end of the command.
+                    self._answered = True
+                    self._logger.info(
+                        "Speech ended: voice %.0f dB, background %.0f dB",
+                        self._detector.voice_db,
+                        self._detector.rest_db,
+                    )
+                    self._audio_chunks = [b"".join(self._audio_chunks)[:keep]]
+                    await self._finish_transcription()
             return True
 
         if AudioStop.is_type(event.type):
+            if self._answered:
+                return True
             await self._finish_transcription()
             return True
 

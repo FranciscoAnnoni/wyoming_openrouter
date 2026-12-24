@@ -254,3 +254,38 @@ def test_wake_word_between_repeats_is_dropped():
     assert clean_transcript(text) == "Mostrame el calendario."
     assert clean_transcript("Poné música de Eco.") == "Poné música de Eco."
     assert clean_transcript("Subí el volumen. Echo.") == "Subí el volumen."
+
+
+def test_transcript_is_sent_once_when_the_voice_stops():
+    """The command is answered before the audio ends, without the background."""
+    import array
+    import random
+
+    rng = random.Random(1)
+    pcm = array.array(
+        "h",
+        [int(rng.gauss(0, 2000)) for _ in range(2 * 16000)]
+        + [int(rng.gauss(0, 200)) for _ in range(6 * 16000)],
+    ).tobytes()
+    handler = _RecordingHandler()
+    result = TranscriptionResult(text="Hola.", elapsed_ms=1, cost=0.0, usage={})
+
+    async def send():
+        await handler.handle_event(Transcribe(language="es").event())
+        await handler.handle_event(AudioStart(rate=16000, width=2, channels=1).event())
+        for start in range(0, len(pcm), 2048):
+            chunk = AudioChunk(audio=pcm[start : start + 2048], rate=16000, width=2, channels=1)
+            await handler.handle_event(chunk.event())
+        await handler.handle_event(AudioStop().event())
+
+    with (
+        patch(
+            "wyoming_openrouter.stt_handler.openrouter.transcribe", return_value=result
+        ) as transcribe,
+        patch("wyoming_openrouter.stt_handler.push_to_supervisor", new=AsyncMock()),
+    ):
+        _run(send())
+
+    assert transcribe.call_count == 1
+    assert sum(Transcript.is_type(e.type) for e in handler.written) == 1
+    assert len(transcribe.call_args.args[2]) < 3.5 * 16000 * 2
