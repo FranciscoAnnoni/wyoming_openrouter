@@ -22,6 +22,9 @@ _ATTRIBUTION = Attribution(name="OpenRouter", url="https://openrouter.ai")
 _WORD = re.compile(r"\w+")
 _WAKE_PREFIX = re.compile(r"^\s*(?:echo|eco|ecco|eko)\b[\s,.:;!?\u00a1\u00bf-]*", re.IGNORECASE)
 
+# The wake word said again to repeat the request: "Do this. Echo, do this."
+_WAKE_INNER = re.compile(r"(?<=[.!?\u2026])\s+(?:echo|eco|ecco|eko)\b[\s,.:;!?\u00a1\u00bf-]*", re.IGNORECASE)
+
 
 def strip_wake_word(text: str) -> str:
     """Drop a leading "Echo," the transcription kept from the wake word."""
@@ -31,7 +34,7 @@ def strip_wake_word(text: str) -> str:
 
 def clean_transcript(text: str) -> str:
     """Transcript as a command: without the wake word and without repeats."""
-    return collapse_repeats(strip_wake_word(text))
+    return collapse_repeats(_WAKE_INNER.sub(" ", strip_wake_word(text)).strip())
 
 
 def collapse_repeats(text: str) -> str:

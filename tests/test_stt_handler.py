@@ -244,3 +244,13 @@ def test_clean_transcript_drops_wake_word():
     assert clean_transcript("Eco volver. Volver.") == "volver."
     assert clean_transcript("Echo.") == "Echo."
     assert clean_transcript("Ecológico es mejor") == "Ecológico es mejor"
+
+
+def test_wake_word_between_repeats_is_dropped():
+    """A request repeated with the wake word in the middle is one command."""
+    from wyoming_openrouter.stt_handler import clean_transcript
+
+    text = "Mostrame el calendario. Echo, mostrame el calendario."
+    assert clean_transcript(text) == "Mostrame el calendario."
+    assert clean_transcript("Poné música de Eco.") == "Poné música de Eco."
+    assert clean_transcript("Subí el volumen. Echo.") == "Subí el volumen."
