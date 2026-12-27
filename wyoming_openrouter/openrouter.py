@@ -79,6 +79,7 @@ def transcribe(
     temperature: Optional[float] = None,
     provider: Optional[dict[str, Any]] = None,
     timeout: float = 60.0,
+    keyterms: Optional[list[str]] = None,
 ) -> TranscriptionResult:
     """Transcribe a WAV clip via OpenRouter's audio/transcriptions endpoint.
 
@@ -97,6 +98,8 @@ def transcribe(
         body["language"] = language
     if temperature is not None:
         body["temperature"] = temperature
+    if keyterms:
+        body["keyterms"] = keyterms
     if provider:
         body["provider"] = provider
 

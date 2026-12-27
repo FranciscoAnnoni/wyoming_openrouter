@@ -13,7 +13,7 @@ from wyoming.event import Event
 from wyoming.info import AsrModel, AsrProgram, Attribution, Describe, Info
 from wyoming.server import AsyncEventHandler
 
-from . import __version__, openrouter
+from . import __version__, openrouter, recorder
 from .config import TaskConfig
 from .endpoint import SpeechEndDetector
 from .ha_metrics import Metrics, push_to_supervisor
@@ -215,6 +215,7 @@ class OpenRouterSttEventHandler(AsyncEventHandler):
                 self.task.temperature,
                 self.task.provider,
                 self.task.timeout,
+                self.task.keyterms,
             )
         except Exception:
             # Log and still return a clean (if unhelpful) response rather than
@@ -229,6 +230,11 @@ class OpenRouterSttEventHandler(AsyncEventHandler):
                 text=clean_transcript(result.text), language=self._requested_language
             ).event()
         )
+
+        if self.task.record_dir:
+            await asyncio.to_thread(
+                recorder.save, self.task.record_dir, wav_bytes, result.text
+            )
 
         self._logger.info(
             "Transcribe: model=%s language=%s audio=%.2fs latency=%dms cost=$%.6f",

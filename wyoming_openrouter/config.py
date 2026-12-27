@@ -41,6 +41,10 @@ class TaskConfig:
     languages: list[str] = field(default_factory=list)
     default_language: Optional[str] = None
     temperature: Optional[float] = None
+    # Words and phrases the user is likely to say; biases recognition.
+    keyterms: list[str] = field(default_factory=list)
+    # Folder that keeps the latest commands (audio + transcript). Off if unset.
+    record_dir: Optional[str] = None
     # TTS-specific
     voice: Optional[str] = None
     speed: float = 1.0
@@ -125,6 +129,21 @@ def _parse_languages(raw: dict[str, Any], index: int, name: str) -> list[str]:
     return languages
 
 
+def _parse_keyterms(raw: dict[str, Any], index: int, name: str) -> list[str]:
+    """Parse a JSON-list or comma-separated list of expected words and phrases."""
+    value = raw.get("keyterms")
+    if value in (None, ""):
+        return []
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ConfigError(
+            f"tasks[{index}] ({name}): 'keyterms' must be a list of strings or "
+            "comma-separated string"
+        )
+    return list(dict.fromkeys(v.strip() for v in value if v.strip()))
+
+
 def _parse_task(raw: dict[str, Any], index: int) -> TaskConfig:
     if not isinstance(raw, dict):
         raise ConfigError(f"tasks[{index}] must be an object")
@@ -203,6 +222,8 @@ def _parse_task(raw: dict[str, Any], index: int) -> TaskConfig:
         languages=languages,
         default_language=raw.get("default_language") or None,
         temperature=temperature,
+        keyterms=_parse_keyterms(raw, index, name),
+        record_dir=raw.get("record_dir") or None,
         voice=voice,
         speed=speed,
         audio_format=audio_format,

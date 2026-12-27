@@ -158,6 +158,19 @@ def test_transcribe_includes_temperature_and_provider_when_given():
     assert kwargs["json"]["provider"] == {"order": ["openai"]}
 
 
+def test_transcribe_sends_keyterms_only_when_given():
+    response = _fake_response(json_data={"text": "hi", "usage": {"cost": 0}})
+    with patch(
+        "wyoming_openrouter.openrouter.requests.post", return_value=response
+    ) as mock_post:
+        transcribe("sk-test", "m", b"data", keyterms=["negro", "voy a leer"])
+        transcribe("sk-test", "m", b"data", keyterms=[])
+
+    first, second = (call.kwargs["json"] for call in mock_post.call_args_list)
+    assert first["keyterms"] == ["negro", "voy a leer"]
+    assert "keyterms" not in second
+
+
 def test_list_tts_models_returns_data_list():
     response = _fake_response(json_data={"data": [{"id": "hexgrad/kokoro-82m"}]})
     with patch("wyoming_openrouter.openrouter.requests.get", return_value=response):

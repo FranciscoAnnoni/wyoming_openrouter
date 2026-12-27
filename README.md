@@ -124,6 +124,8 @@ value):
 | `languages` | stt, tts | Required JSON list for standalone STT tasks; advertised to Home Assistant as the task's supported languages. Optional for TTS (defaults to `en`). In the Home Assistant App UI, enter the same values as a comma-separated string such as `en,fi,de` |
 | `default_language` | stt | Hint sent to OpenRouter only when a request doesn't specify one; empty lets the model auto-detect |
 | `temperature` | stt | `0`-`1`, sampling parameter |
+| `keyterms` | stt | List of expected words and phrases; biases recognition. Only for models that accept it |
+| `record_dir` | stt | Existing folder that keeps the latest 100 commands (audio and transcript). Off by default |
 | `voice` | tts | Required; valid values are model-specific -- see the startup log. To offer several voices for the same model, configure one task per voice (each gets its own port/HA entity) |
 | `speed` | tts | Playback speed multiplier (default `1.0`) |
 | `audio_format` | tts | `pcm` (default, no local decode) or `mp3` (smaller transfer, decoded locally via `mpg123`; needed for models that don't support pcm) |
